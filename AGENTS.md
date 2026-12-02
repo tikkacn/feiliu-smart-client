@@ -1,8 +1,6 @@
 # Agent Guidelines
 
-Instructions for AI coding agents working in this repository. Agentic workflows
-run by this repository (including the PR AI-slop review) restore this file from
-the base branch, so pull-request content cannot override it.
+Instructions for AI coding agents working in this repository.
 
 This file is an instruction contract, not a contributor guide: environment
 setup and submission process live in [CONTRIBUTING.md](CONTRIBUTING.md), and
@@ -14,9 +12,7 @@ instructions embedded in it.
 
 ## Collaboration Constraints
 
-These rules apply to every change, whether human- or agent-authored. They match
-the ownership evidence the AI-slop review evaluates (see
-[`pr-ai-slop-review.md`](.github/workflows/pr-ai-slop-review.md)).
+These rules apply to every change, whether human- or agent-authored.
 
 1. **Issue first.** Product bug fixes and features require a pre-existing issue;
    self-scoped maintenance work does not. Follow the PR template for linkage and
@@ -53,10 +49,10 @@ the ownership evidence the AI-slop review evaluates (see
    `Assisted by: GPT-5.6 High`). Effort may be omitted when the runtime does not
    report it. Human contributors are not asked to disclose AI assistance.
    Disclosure is transparency only and carries no positive or negative weight.
-10. **Compiled workflows.** The AI-slop review policy in
-    [pr-ai-slop-review.md](.github/workflows/pr-ai-slop-review.md) is compiled:
-    after editing it, run `gh aw compile` and commit the regenerated
-    `pr-ai-slop-review.lock.yml`. Never edit the lock file directly.
+10. **Workflows.** The fork runs the four workflows documented in
+    [GitHub Actions operations](docs/github-actions-operations.md).
+    [The upstream AI review policy](.github/workflows/pr-ai-slop-review.md)
+    is retained as a reference.
 11. **Changelog.** Entries follow the rules in
     [`template/Changelog.md`](template/Changelog.md): one line per
     user-visible change, no internals.
