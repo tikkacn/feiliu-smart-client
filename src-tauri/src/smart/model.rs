@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 ///
 /// This is intentionally a small local value object. It is not a subscription,
 /// account or remote-service model, and it never contains node credentials.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkOperator {
     Telecom,
@@ -31,7 +31,7 @@ impl NetworkOperator {
 /// settings. These are the seven non-empty subsets of the three mainland
 /// operators. Runtime groups are derived from membership rather than from
 /// this enum's display name.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "kebab-case")]
 pub enum LineCategory {
     Telecom,
@@ -77,7 +77,7 @@ const fn default_builtin_rules() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum CustomRuleBehavior {
     #[default]
@@ -86,7 +86,7 @@ pub enum CustomRuleBehavior {
     Ipcidr,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum CustomRuleFormat {
     #[default]
@@ -100,14 +100,14 @@ pub enum CustomRuleFormat {
 /// URL sources are refreshed by Mihomo on their configured interval. File
 /// sources intentionally keep the selected path so users can edit the file
 /// with their preferred editor and let Mihomo reload it.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum CustomRuleSource {
     Url { url: String },
     File { path: String },
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomRuleSet {
     pub id: String,
@@ -129,7 +129,7 @@ const fn default_enabled() -> bool {
 
 /// Smart-routing settings. Published node classifications are downloaded from
 /// the Feiliu management site after subscription nodes are available.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SmartRouteConfig {
     #[serde(default)]
@@ -171,14 +171,14 @@ impl Default for SmartRouteConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteClassificationEntry {
     pub match_key: String,
     pub category: LineCategory,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteClassificationManifest {
     pub schema_version: u32,
@@ -187,7 +187,7 @@ pub struct RemoteClassificationManifest {
     pub nodes: Vec<RemoteClassificationEntry>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SmartClassificationSyncResult {
     pub version: u64,

@@ -15,7 +15,7 @@ const requiredContent = [
   ['src/pages/_navigation-meta.ts', "externalUrl: 'https://guide.uutec.net'"],
   ['src/services/update.ts', 'https://soft.uutec.net/feiliu-smart/latest.json'],
   ['src-tauri/src/config/verge.rs', 'auto_check_update: Some(false)'],
-  ['src-tauri/src/lib.rs', 'cmd::sync_smart_classifications'],
+  ['src-tauri/src/ipc.rs', 'cmd::sync_smart_classifications'],
   ['src-tauri/src/config/config.rs', 'apply_smart_routes'],
   ['src/hooks/use-update.ts', 'revalidateOnMount: false'],
   ['src/hooks/use-update.ts', 'refetchOnReconnect: false'],
