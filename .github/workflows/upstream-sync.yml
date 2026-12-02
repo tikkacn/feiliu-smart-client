@@ -132,7 +132,7 @@ jobs:
         if: steps.merge.outputs.result == 'merged'
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: '1.99.0'
+          toolchain: '1.99.1'
           components: rustfmt
 
       - name: Install pnpm
@@ -145,7 +145,7 @@ jobs:
         if: steps.merge.outputs.result == 'merged'
         uses: actions/setup-node@v7
         with:
-          node-version: '24.21.0'
+          node-version: '26.13.0'
           cache: pnpm
 
       - name: Verify merged code and customizations

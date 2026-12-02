@@ -9,6 +9,7 @@ use crate::{
 use clash_verge_logging::{Type, logging};
 
 #[tauri::command]
+#[specta::specta]
 pub async fn set_smart_network(
     operator: String,
     confidence: f32,
@@ -67,6 +68,7 @@ fn restore_network(previous_network: Option<&SmartNetworkState>) {
 /// The published classification is authoritative; legacy local classifications
 /// are cleared after a successful fetch so they cannot override website data.
 #[tauri::command]
+#[specta::specta]
 pub async fn sync_smart_classifications() -> CmdResult<SmartClassificationSyncResult> {
     let result = Box::pin(smart::refresh_remote_classifications_and_apply())
         .await
@@ -85,6 +87,7 @@ pub async fn sync_smart_classifications() -> CmdResult<SmartClassificationSyncRe
 /// This is a transport fallback only; validation, persistence and runtime
 /// regeneration remain in Rust.
 #[tauri::command]
+#[specta::specta]
 pub async fn apply_smart_classification_manifest(
     manifest: RemoteClassificationManifest,
 ) -> CmdResult<SmartClassificationSyncResult> {
