@@ -57,14 +57,18 @@ jobs:
             exit 0
           fi
 
-          set +e
-          git merge --no-edit FETCH_HEAD
-          merge_exit=$?
-          set -e
-          if [ "$merge_exit" -ne 0 ]; then
+          if ! git merge --no-ff --no-commit FETCH_HEAD; then
+            git rev-parse --verify MERGE_HEAD >/dev/null
+          fi
+
+          # Keep the fork's workflows even when upstream adds or edits its own.
+          git rm -r -f --ignore-unmatch -- .github/workflows
+          git restore --source=HEAD --staged --worktree -- .github/workflows
+          conflicts="$(git diff --name-only --diff-filter=U)"
+          if [ -n "$conflicts" ]; then
             {
               echo 'conflicts<<EOF'
-              git diff --name-only --diff-filter=U
+              printf '%s\n' "$conflicts"
               echo 'EOF'
               echo 'result=conflict'
             } >> "$GITHUB_OUTPUT"
@@ -72,6 +76,7 @@ jobs:
             exit 0
           fi
 
+          git commit --no-edit
           echo 'result=merged' >> "$GITHUB_OUTPUT"
 
       - name: Report merge conflicts
