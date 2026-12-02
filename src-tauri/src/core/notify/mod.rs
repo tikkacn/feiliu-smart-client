@@ -7,6 +7,8 @@ pub mod notification;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
 pub enum NoticeStatus {
     #[serde(rename = "info")]
+    // Kept in the frontend event contract; Feiliu's updater emits no background notices.
+    #[cfg_attr(not(test), allow(dead_code))]
     Info,
     #[serde(rename = "import_sub_url::ok")]
     ImportSubUrlOk,

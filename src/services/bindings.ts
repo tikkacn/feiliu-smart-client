@@ -232,7 +232,7 @@ export const commands = {
     __TAURI_INVOKE<UnlockItem[]>('check_media_unlock', { onComplete }),
   checkMediaUnlockItem: (name: string) =>
     __TAURI_INVOKE<UnlockItem>('check_media_unlock_item', { name }),
-  setSmartNetwork: (operator: string, confidence: number) =>
+  setSmartNetwork: (operator: string, confidence: number | null) =>
     __TAURI_INVOKE<ValidationOutcome>('set_smart_network', {
       operator,
       confidence,
@@ -312,28 +312,23 @@ export type CustomRuleBehavior = 'classical' | 'domain' | 'ipcidr'
 
 export type CustomRuleFormat = 'yaml' | 'text' | 'mrs'
 
-export type CustomRuleSet = CustomRuleSet_Serialize | CustomRuleSet_Deserialize
-
-export type CustomRuleSet_Deserialize = {
+export type CustomRuleSet = {
   id: string
   name: string
   source: CustomRuleSource
   behavior?: CustomRuleBehavior
   format?: CustomRuleFormat
   enabled?: boolean
-  target: string | null
+  target?: string | null
 }
 
-export type CustomRuleSet_Serialize = {
-  id: string
-  name: string
-  source: CustomRuleSource
-  behavior: CustomRuleBehavior
-  format: CustomRuleFormat
-  enabled: boolean
-  target: string | null
-}
-
+/**
+ *  A user-managed rule source that is added to the generated Mihomo config.
+ *
+ *  URL sources are refreshed by Mihomo on their configured interval. File
+ *  sources intentionally keep the selected path so users can edit the file
+ *  with their preferred editor and let Mihomo reload it.
+ */
 export type CustomRuleSource =
   | { kind: 'url'; url: string }
   | { kind: 'file'; path: string }
@@ -472,7 +467,7 @@ export type IVerge_Deserialize = {
   auto_light_weight_minutes?: number | null
   enable_hover_jump_navigator?: boolean | null
   /**  Feiliu smart-routing settings and the downloaded line classifications. */
-  smart_route?: SmartRouteConfig_Deserialize | null
+  smart_route?: SmartRouteConfig | null
   /**  代理页面自动滚动延迟（毫秒） */
   hover_jump_navigator_delay?: number | null
   enable_external_controller?: boolean | null
@@ -564,7 +559,7 @@ export type IVerge_Serialize = {
   auto_light_weight_minutes: number | null
   enable_hover_jump_navigator: boolean | null
   /**  Feiliu smart-routing settings and the downloaded line classifications. */
-  smart_route: SmartRouteConfig_Serialize | null
+  smart_route: SmartRouteConfig | null
   /**  代理页面自动滚动延迟（毫秒） */
   hover_jump_navigator_delay: number | null
   enable_external_controller: boolean | null
@@ -599,6 +594,12 @@ export type JsonValue =
   | JsonValue[]
   | { [key in string]: JsonValue }
 
+/**
+ *  The mutually exclusive line classification shown in the line-optimization
+ *  settings. These are the seven non-empty subsets of the three mainland
+ *  operators. Runtime groups are derived from membership rather than from
+ *  this enum's display name.
+ */
 export type LineCategory =
   | 'telecom'
   | 'unicom'
@@ -634,6 +635,12 @@ export type NetworkInterfaceView = {
   mac_addr: string | null
 }
 
+/**
+ *  The network category used to bias the local automatic route selector.
+ *
+ *  This is intentionally a small local value object. It is not a subscription,
+ *  account or remote-service model, and it never contains node credentials.
+ */
 export type NetworkOperator = 'telecom' | 'unicom' | 'mobile' | 'unknown'
 
 export type NoticeStatus =
@@ -1056,11 +1063,11 @@ export type SmartClassificationSyncResult = {
   fetchedAt: number
 }
 
-export type SmartRouteConfig =
-  | SmartRouteConfig_Serialize
-  | SmartRouteConfig_Deserialize
-
-export type SmartRouteConfig_Deserialize = {
+/**
+ *  Smart-routing settings. Published node classifications are downloaded from
+ *  the Feiliu management site after subscription nodes are available.
+ */
+export type SmartRouteConfig = {
   nodeCategories?: { [key in string]: LineCategory }
   /**  Categories published by the Feiliu line-classification service. */
   remoteNodeCategories?: { [key in string]: LineCategory }
@@ -1078,28 +1085,7 @@ export type SmartRouteConfig_Deserialize = {
    */
   operatorConfirmed?: boolean
   useBuiltinRules?: boolean
-  customRules?: CustomRuleSet_Deserialize[]
-}
-
-export type SmartRouteConfig_Serialize = {
-  nodeCategories: { [key in string]: LineCategory }
-  /**  Categories published by the Feiliu line-classification service. */
-  remoteNodeCategories: { [key in string]: LineCategory }
-  remoteManifestVersion: number | null
-  remoteManifestUpdatedAt: string | null
-  /**
-   *  The operator selected by the user. The live detector can temporarily
-   *  be unknown (for example when the public IP lookup is unavailable), so
-   *  the persisted choice remains the stable default for MATCH routing.
-   */
-  preferredOperator: NetworkOperator
-  /**
-   *  Distinguishes an explicit `Other` choice from a fresh installation
-   *  whose default operator is also `Unknown`.
-   */
-  operatorConfirmed: boolean
-  useBuiltinRules: boolean
-  customRules: CustomRuleSet_Serialize[]
+  customRules?: CustomRuleSet[]
 }
 
 export type SystemInfo = {
