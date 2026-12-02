@@ -9,6 +9,7 @@ use crate::Platform;
 pub struct SystemInfo {
     pub system_name: String,
     pub system_version: String,
+    pub system_arch: String,
 }
 
 impl From<&Platform> for SystemInfo {
@@ -16,6 +17,7 @@ impl From<&Platform> for SystemInfo {
         Self {
             system_name: platform.sysinfo.system_name.clone(),
             system_version: platform.sysinfo.system_version.clone(),
+            system_arch: platform.sysinfo.system_arch.clone(),
         }
     }
 }

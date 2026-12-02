@@ -1105,6 +1105,7 @@ export type SmartRouteConfig_Serialize = {
 export type SystemInfo = {
   system_name: string
   system_version: string
+  system_arch: string
 }
 
 export type SystemProxy = {
