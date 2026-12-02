@@ -1,10 +1,18 @@
-name: Frontend Check
+name: Code Checks
 
 on:
   pull_request:
-  push:
     branches: [dev]
   workflow_dispatch:
+    inputs:
+      check_macos:
+        description: Include the macOS Rust checks
+        type: boolean
+        default: false
+      audit:
+        description: Audit the Rust dependency lockfile
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -12,46 +20,168 @@ permissions:
 env:
   HUSKY: 0
 
+concurrency:
+  group: feiliu-checks-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   frontend:
+    name: Frontend and repository checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@v6
         with:
           run_install: false
 
       - uses: actions/setup-node@v7
         with:
           node-version: '26.13.0'
-          cache: 'pnpm'
+          cache: pnpm
 
-      - name: Restore pnpm cache
-        uses: actions/cache@v6
+      - name: Check frontend and workflows
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm custom:verify
+          pnpm workflow:check
+          pnpm format:check
+          pnpm lint
+          pnpm typecheck
+          pnpm test
+          pnpm knip:check
+          node scripts/check-architecture.mjs listen emit invoke
+
+      - name: Check backend boundaries
+        run: |
+          if grep -rnF 'Handle::refresh' src-tauri/src/feat ||
+            grep -rnF --include='*.rs' 'notice_message(' src-tauri/src | grep -vF 'core/notify' ||
+            grep -rnE 'determine_update_flags|UpdateFlags' src-tauri/src; then
+            exit 1
+          fi
+
+      - name: Check contributor documentation links
+        run: |
+          grep -qF '(CONTRIBUTING.md)' AGENTS.md
+          grep -qF '(docs/CONTRIBUTING_i18n.md)' CONTRIBUTING.md
+          grep -qF '@AGENTS.md' CLAUDE.md
+          grep -qF 'AGENTS.md' GEMINI.md
+
+      - name: Check whether the route manager changed
+        id: route_changes
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || ! git diff --quiet HEAD^1 HEAD -- route-manager; then
+            echo 'validate=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: shivammathur/setup-php@v2
+        if: steps.route_changes.outputs.validate == 'true'
         with:
-          path: ~/.pnpm-store
-          key: "pnpm-shared-stable-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}"
-          restore-keys: |
-            pnpm-shared-stable-${{ runner.os }}-
+          php-version: '8.2'
+          extensions: sqlite3, pdo_sqlite
 
-      - run: pnpm install --frozen-lockfile
+      - name: Validate the aaPanel route manager sources
+        if: steps.route_changes.outputs.validate == 'true'
+        run: |
+          find route-manager -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+          test -f route-manager/public/manifest.php
+          test -f route-manager/public/api.php
 
-      - name: Run Prettier check
-        run: pnpm format:check
+  rust:
+    name: Rust checks
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.check_macos && '["ubuntu-26.04","windows-latest","macos-latest"]' || '["ubuntu-26.04","windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    env:
+      BUILD_TARGET: ${{ matrix.os == 'windows-latest' && 'x86_64-pc-windows-msvc' || matrix.os == 'macos-latest' && 'aarch64-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Run ESLint
-        run: pnpm lint
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
+          targets: ${{ env.BUILD_TARGET }}
 
-      - name: Run TypeScript typecheck
-        run: pnpm typecheck
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: feiliu-checks
+          key: ${{ env.BUILD_TARGET }}
 
-      - name: Run tests
-        run: pnpm test
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-dev libxslt1.1 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
-      - name: Run Knip
-        run: pnpm knip:check
+      - name: Check Rust formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
 
-      - name: Architecture gates (listen/emit only in the event bus, invoke only in services)
-        run: node scripts/check-architecture.mjs listen emit invoke
+      - name: Compile and lint Rust with warnings denied
+        run: cargo clippy --locked --workspace --all-features --all-targets --target ${{ env.BUILD_TARGET }} -- -D warnings
+
+      - name: Run Windows backend tests
+        if: runner.os == 'Windows'
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          cargo test --locked --all-features --target $env:BUILD_TARGET -- --nocapture 2>&1 | Tee-Object -FilePath windows-security-tests.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows backend test log
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-security-test-log
+          path: src-tauri/windows-security-tests.log
+          if-no-files-found: ignore
+
+      - name: Check logging calls
+        if: runner.os == 'Linux'
+        working-directory: src-tauri
+        run: |
+          cargo install --git https://github.com/clash-verge-rev/clash-verge-logging-check.git
+          clash-verge-logging-check
+
+      - uses: pnpm/action-setup@v6
+        if: runner.os == 'Linux'
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v7
+        if: runner.os == 'Linux'
+        with:
+          node-version: '26.13.0'
+          cache: pnpm
+
+      - name: Validate the generated IPC bindings
+        if: runner.os == 'Linux'
+        run: |
+          pnpm install --frozen-lockfile
+          mkdir -p src-tauri/sidecar src-tauri/resources dist
+          touch dist/index.html
+          for bin in clash-verge-service clash-verge-service-install clash-verge-service-uninstall verge-mihomo verge-mihomo-alpha; do
+            touch "src-tauri/sidecar/${bin}-x86_64-unknown-linux-gnu"
+          done
+          pnpm gen:contract --check
+
+  audit:
+    name: Rust dependency audit
+    if: github.event_name == 'workflow_dispatch' && inputs.audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          cargo install cargo-audit --locked
+          cargo audit

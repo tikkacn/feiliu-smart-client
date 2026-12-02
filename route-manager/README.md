@@ -14,11 +14,12 @@
 
 1. 在 aaPanel 新增网站，域名填写 `jiedian.328671.xyz`，运行环境选择 PHP 8.1 或更高版本。
 2. 为站点申请 HTTPS，并确认 PHP-FPM 用户对 `storage` 目录有写权限。
-3. GitHub Actions 部署需要先在仓库 Variables 中设置 `ROUTE_MANAGER_DEPLOY_ENABLED=true`，并在 Secrets 中配置 `VPS_SSH_KEY`、`VPS_HOST`、`VPS_USER`、`VPS_SITE_ROOT` 和 `ROUTE_MANAGER_ADMIN_PASSWORD`。首次部署会用最后一个 Secret 自动生成管理账号；后续部署只执行数据库迁移，不会覆盖密码。
-4. 如果不使用 Actions，也可以在项目根目录执行 `php route-manager/scripts/install.php`，按提示输入管理密码。
-5. 打开网站管理页，直接点击“检测节点”即可读取服务器配置的指南站线路状态页；也可以填写其他节点/订阅地址覆盖默认来源。
-6. 在识别结果中用鼠标为每条线路点选一个分类；不属于任何优化线路的节点选择“暂不归类”。
-7. 保存识别结果并点击“发布分类配置”。
+3. 通过 aaPanel 上传站点文件，在项目根目录执行 `php route-manager/scripts/install.php` 并按提示设置管理密码。更新现有站点时保留 `config/config.php` 和 `storage/`，随后运行 `php route-manager/scripts/migrate.php`。
+4. 打开网站管理页，直接点击“检测节点”即可读取服务器配置的指南站线路状态页；也可以填写其他节点/订阅地址覆盖默认来源。
+5. 在识别结果中用鼠标为每条线路点选一个分类；不属于任何优化线路的节点选择“暂不归类”。
+6. 保存识别结果并点击“发布分类配置”。
+
+仓库的 Code Checks 工作流负责校验 PHP 源码和接口文件，站点部署在 aaPanel 中管理。
 
 ## 来源读取
 
