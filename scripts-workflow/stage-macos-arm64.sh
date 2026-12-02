@@ -16,12 +16,12 @@ if (( ${#apps[@]} != 1 || ${#images[@]} != 1 )); then
 fi
 app="${apps[0]}"
 main="$(/usr/bin/plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")"
-/usr/bin/lipo -verify_arch arm64 "$app/Contents/MacOS/$main"
+/usr/bin/lipo "$app/Contents/MacOS/$main" -verify_arch arm64
 
 while IFS= read -r -d '' binary; do
   if [[ "$(file -b "$binary")" == Mach-O* ]]; then
     echo "Verifying ARM64: $binary"
-    /usr/bin/lipo -verify_arch arm64 "$binary"
+    /usr/bin/lipo "$binary" -verify_arch arm64
   fi
 done < <(find "$app" -type f -print0)
 
