@@ -12,6 +12,7 @@ on:
         type: string
 
 permissions:
+  actions: read
   contents: write
   id-token: write
   attestations: write
@@ -110,12 +111,8 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             attest_path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*setup.exe
-          - label: macOS Apple Silicon
-            os: macos-latest
-            target: aarch64-apple-darwin
-            attest_path: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           - label: macOS Intel
-            os: macos-latest
+            os: macos-26-intel
             target: x86_64-apple-darwin
             attest_path: target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
     runs-on: ${{ matrix.os }}
@@ -154,7 +151,8 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run prebuild ${{ matrix.target }}
 
-      - name: Configure optional Apple signing
+      - &configure_apple_signing
+        name: Configure optional Apple signing
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -200,11 +198,180 @@ jobs:
         with:
           subject-path: ${{ matrix.attest_path }}
 
+  arm_native:
+    name: Build Apple Silicon installer on ARM
+    needs: [check, prepare]
+    runs-on: macos-latest
+    steps: &arm_installer_steps
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Check out the packaging checks
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          persist-credentials: false
+          sparse-checkout: scripts-workflow/stage-macos-arm64.sh
+          sparse-checkout-cone-mode: false
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: feiliu-release
+          key: 'macOS-aarch64-apple-darwin'
+          workspaces: |
+            . -> target
+
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.13.0'
+          cache: pnpm
+
+      - *configure_apple_signing
+
+      - name: Build and verify the Apple Silicon installer
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run prebuild aarch64-apple-darwin
+          pnpm build --target aarch64-apple-darwin
+          bash release-tools/scripts-workflow/stage-macos-arm64.sh
+
+      - name: Attest the verified installers
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-macos-arm64/*
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: 'release-macos-arm64-${{ runner.arch }}'
+          path: release-macos-arm64/*
+          if-no-files-found: error
+          overwrite: true
+
+  watch_arm_runner:
+    name: Check ARM runner availability three times
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    outputs:
+      use_intel: ${{ steps.check.outputs.use_intel }}
+    steps:
+      - uses: actions/github-script@v8
+        id: check
+        with:
+          script: |
+            for (let check = 1; check <= 3; check++) {
+              await new Promise((resolve) => setTimeout(resolve, 120_000))
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+                ...context.repo,
+                run_id: context.runId,
+                attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT),
+                per_page: 100,
+              })
+              const job = jobs.find((entry) => entry.name === 'Build Apple Silicon installer on ARM')
+              if (!job) throw new Error('The ARM build job is missing from this attempt.')
+              if (job.runner_id || job.runner_name || job.status === 'in_progress' ||
+                  (job.status === 'completed' && job.conclusion !== 'cancelled')) {
+                core.info(`Check ${check}: the ARM job was scheduled (${job.status}, ${job.conclusion ?? 'running'}).`)
+                core.setOutput('use_intel', 'false')
+                return
+              }
+              if (!['queued', 'waiting', 'pending', 'requested'].includes(job.status) &&
+                  job.conclusion !== 'cancelled') {
+                throw new Error(`Unexpected ARM job status: ${job.status}`)
+              }
+              core.info(`Check ${check}/3: the ARM job has no runner.`)
+            }
+            core.setOutput('use_intel', 'true')
+
+  arm_intel:
+    name: Cross-build Apple Silicon installer on Intel
+    needs: [check, prepare, watch_arm_runner]
+    if: needs.watch_arm_runner.outputs.use_intel == 'true'
+    runs-on: macos-26-intel
+    steps: *arm_installer_steps
+
   publish:
     name: Publish release
-    needs: [prepare, build]
+    needs: [check, prepare, build, arm_native, arm_intel]
+    if: >-
+      ${{ !cancelled() &&
+          needs.prepare.result == 'success' &&
+          needs.build.result == 'success' &&
+          (needs.arm_native.result == 'success' ||
+           (needs.arm_native.result == 'cancelled' && needs.arm_intel.result == 'success')) }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-macos-arm64-${{ needs.arm_native.result == 'success' && 'ARM64' || 'X64' }}
+          path: release-macos-arm64
+
+      - name: Attach the verified Apple Silicon installer to the draft
+        uses: actions/github-script@v8
+        env:
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          RELEASE_COMMIT: ${{ needs.check.outputs.commit_sha }}
+        with:
+          script: |
+            const fs = require('node:fs')
+            const crypto = require('node:crypto')
+            const release_id = Number(process.env.RELEASE_ID)
+            const tag = process.env.RELEASE_TAG
+            const commit = process.env.RELEASE_COMMIT
+            const { data: draft } = await github.rest.repos.getRelease({ ...context.repo, release_id })
+            if (!draft.draft || draft.tag_name !== tag) {
+              throw new Error('Release draft does not match the verified tag.')
+            }
+            // An existing tag takes precedence over the draft's target_commitish.
+            const taggedCommit = await github.rest.repos.getCommit({ ...context.repo, ref: `tags/${tag}` })
+              .then(({ data }) => data.sha, (error) => {
+                if (error.status === 404) return null
+                throw error
+              })
+            if ((taggedCommit ?? draft.target_commitish) !== commit) {
+              throw new Error('Release draft does not match the verified commit.')
+            }
+            const stem = `Clash.Verge_${tag.slice(1)}`
+            for (const name of [`${stem}_x64-setup.exe`, `${stem}_x64.dmg`]) {
+              if (!draft.assets.some((asset) => asset.name === name && asset.state === 'uploaded' && asset.size > 0)) {
+                throw new Error(`Draft is missing installer ${name}.`)
+              }
+            }
+            for (const filename of [`${stem}_aarch64.dmg`, `${stem}_aarch64.app.tar.gz`]) {
+              const data = fs.readFileSync(`release-macos-arm64/${filename}`)
+              if (data.length === 0) throw new Error(`Empty installer archive: ${filename}`)
+              const digest = `sha256:${crypto.createHash('sha256').update(data).digest('hex')}`
+              const existing = draft.assets.find((asset) => asset.name === filename)
+              if (existing) {
+                if (existing.state !== 'uploaded' || existing.digest !== digest) {
+                  throw new Error(`Draft already contains a different asset named ${filename}.`)
+                }
+                continue
+              }
+              const { data: uploaded } = await github.rest.repos.uploadReleaseAsset({
+                ...context.repo, release_id, name: filename, data,
+                headers: { 'content-type': 'application/octet-stream', 'content-length': data.length },
+              })
+              if (uploaded.state !== 'uploaded' || uploaded.size !== data.length || uploaded.digest !== digest) {
+                throw new Error(`Release upload could not be verified: ${filename}`)
+              }
+            }
+
       - name: Publish completed release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -232,8 +399,8 @@ jobs:
 
   report_failure:
     name: Report a failed release
-    if: failure()
-    needs: [check, prepare, build, publish]
+    if: ${{ !cancelled() && needs.publish.result != 'success' }}
+    needs: [check, prepare, build, arm_native, watch_arm_runner, arm_intel, publish]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/github-script@v8
