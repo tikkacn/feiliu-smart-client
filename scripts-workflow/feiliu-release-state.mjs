@@ -107,10 +107,12 @@ export async function reconcileRelease({
     core.info(`Release already running: ${active.html_url}`)
     return
   }
-  if (attempts.length >= 3) {
-    throw new Error(
-      `Release needs intervention after ${attempts.length} attempts`,
-    )
+  const attemptCount = attempts.reduce(
+    (count, run) => count + (run.run_attempt ?? 1),
+    0,
+  )
+  if (attemptCount >= 3) {
+    throw new Error(`Release needs intervention after ${attemptCount} attempts`)
   }
   const pinned = await getTaggedCommit(github, repo, tag)
   const source = pinned ?? release?.target_commitish ?? commit
@@ -130,8 +132,21 @@ export async function reconcileRelease({
       sha: source,
     })
   }
+  const previous = attempts[0]
+  if (previous?.head_sha === commit && previous.conclusion === 'failure') {
+    try {
+      await github.request(
+        'POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs',
+        { ...repo, run_id: previous.id },
+      )
+      core.info(`Retried failed jobs for ${tag} in run ${previous.id}`)
+      return
+    } catch (error) {
+      if (error.status !== 409 && error.status !== 422) throw error
+    }
+  }
   const runId = await dispatchRelease(github, repo, branch, tag, 'release')
-  core.info(`Started ${tag} release attempt ${attempts.length + 1}: ${runId}`)
+  core.info(`Started ${tag} release attempt ${attemptCount + 1}: ${runId}`)
 }
 
 export async function reportBlocked({ github, context, tag, detail }) {

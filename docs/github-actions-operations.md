@@ -4,7 +4,7 @@
 
 | 工作流 | 用途 |
 | --- | --- |
-| `Sync Upstream Stable` | 每 6 小时检查上游正式版。合并时保留飞流的工作流目录，验证后固定版本标签和源码。未发布版本最多自动发起 3 次构建。冲突、版本校验失败或分发滞后会更新该版本的问题记录。 |
+| `Sync Upstream Stable` | 每 6 小时检查上游正式版。合并时保留飞流的工作流目录，验证后固定版本标签和源码。未发布版本最多自动尝试 3 次，工作流版本一致时优先重跑失败的任务。冲突、版本校验失败或分发滞后会更新该版本的问题记录。 |
 | `Code Checks` | 在合入 `dev` 的 PR 中检查前端、Rust、接口绑定和仓库配置。默认在 Windows 和 Linux 上检查 Rust，手动运行时可加选 macOS 和 Rust 依赖审计。线路分类站源码变更也在这里检查。 |
 | `Windows Test Installer` | 客户端相关文件推送到 `dev` 时生成 Windows x64 测试安装包，也可手动生成。安装包在对应运行的 Artifacts 中下载。 |
 | `Feiliu Smart Release` | 校验并发布 Windows x64、macOS Intel 和 Apple Silicon 三端正式包。同一版本正式发布后，重跑会跳过上传。指南站和客户端更新清单由 aaPanel 定时同步。 |

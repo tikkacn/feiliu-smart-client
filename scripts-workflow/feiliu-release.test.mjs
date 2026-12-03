@@ -183,6 +183,28 @@ test('an Intel artifact releases the ARM wait after three missing runner checks'
   ])
 })
 
+test('a failed run on the current workflow revision reuses successful jobs', async () => {
+  const attempt = {
+    id: 33,
+    display_title: `Feiliu ${tag} release`,
+    status: 'completed',
+    conclusion: 'failure',
+    head_sha: commit,
+    run_attempt: 1,
+  }
+  const { github, calls } = state({ pinned: true, attempts: [attempt] })
+  github.request = async (route, { run_id }) => {
+    assert.match(route, /rerun-failed-jobs$/)
+    assert.equal(run_id, 33)
+    calls.push('failed-jobs')
+  }
+  await sync(github)
+  assert.deepEqual(calls, ['failed-jobs'])
+  attempt.run_attempt = 3
+  await assert.rejects(sync(github), /needs intervention/)
+  assert.deepEqual(calls, ['failed-jobs'])
+})
+
 test('published versions skip all upload work, even on explicit reruns', async () => {
   const { github, calls } = state({ release: { tag_name: tag, draft: false } })
   await sync(github)
