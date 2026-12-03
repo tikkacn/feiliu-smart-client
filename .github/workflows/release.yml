@@ -1,30 +1,35 @@
 name: Feiliu Smart Release
+run-name: Feiliu ${{ inputs.tag }} ${{ inputs.mode }}${{ inputs.preview && ' preview' || '' }}
 
 on:
-  push:
-    tags:
-      - 'v*.*.*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Version tag to publish or retry (for example v2.5.8)'
+        description: Stable version tag, for example v2.5.10
         required: true
         type: string
+      mode:
+        description: Release or Apple Silicon build
+        type: choice
+        options: [release, arm-native, arm-intel]
+        default: release
+      preview:
+        description: Verify artifacts without publishing a release
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
-  issues: write
+  contents: read
 
 env:
   CARGO_INCREMENTAL: 0
   HUSKY: 0
   RUST_BACKTRACE: short
-  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  RELEASE_TAG: ${{ inputs.tag }}
+  RELEASE_PREVIEW: ${{ inputs.preview }}
 
 concurrency:
-  group: '${{ github.workflow }}-${{ inputs.tag || github.ref_name }}'
+  group: feiliu-${{ inputs.tag }}-${{ inputs.mode }}-${{ inputs.preview }}
   cancel-in-progress: false
 
 jobs:
@@ -32,12 +37,120 @@ jobs:
     name: Verify release tag
     runs-on: ubuntu-latest
     outputs:
-      commit_sha: ${{ steps.verify.outputs.commit_sha }}
+      build: ${{ steps.preflight.outputs.build }}
+      commit: ${{ steps.source.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || github.ref_name }}
+          persist-credentials: false
+
+      - name: Check the release request
+        id: preflight
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { checkTag, findRelease } = await import(
+              `${process.env.GITHUB_WORKSPACE}/scripts-workflow/feiliu-release-state.mjs`
+            )
+            const tag = checkTag(process.env.RELEASE_TAG)
+            if (process.env.RELEASE_PREVIEW !== 'true') {
+              if (context.ref !== `refs/heads/${context.payload.repository.default_branch}`) {
+                throw new Error('Publishing requires the workflow on the default branch.')
+              }
+              const current = await findRelease(github, context.repo, tag)
+              if (current && !current.draft) {
+                if (current.prerelease) throw new Error(`${tag} is an existing prerelease.`)
+                core.info(`${tag} is already published.`)
+                return
+              }
+            }
+            core.setOutput('build', 'true')
+
+      - name: Resolve the version to a pinned source commit
+        id: source
+        if: steps.preflight.outputs.build == 'true'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"
+          commit="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          git merge-base --is-ancestor "$commit" "origin/$DEFAULT_BRANCH"
+          git checkout --detach "$commit"
+          version="$(node -p "require('./package.json').version")"
+          test "v$version" = "$RELEASE_TAG"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@v6
+        if: steps.preflight.outputs.build == 'true' && inputs.mode == 'release'
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v7
+        if: steps.preflight.outputs.build == 'true' && inputs.mode == 'release'
+        with:
+          node-version: '26.13.0'
+          cache: pnpm
+
+      - name: Verify the source and Feiliu customizations
+        if: steps.preflight.outputs.build == 'true' && inputs.mode == 'release'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm custom:verify
+          pnpm format:check
+          pnpm typecheck
+          pnpm lint
+          pnpm test
+          pnpm workflow:check
+
+  build:
+    name: ${{ matrix.label }}
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.mode == 'release' && '[{"label":"Build Windows x64 installer","os":"windows-latest","target":"x86_64-pc-windows-msvc","platform":"windows-x86_64","artifact":"windows-x86_64","flags":"-b nsis"},{"label":"Build macOS Intel installer","os":"macos-26-intel","target":"x86_64-apple-darwin","platform":"darwin-x86_64","artifact":"darwin-x86_64","flags":""}]' || format('[{{"label":"Build Apple Silicon installer","os":"{0}","target":"aarch64-apple-darwin","platform":"darwin-aarch64","artifact":"{1}","flags":""}}]', inputs.mode == 'arm-native' && 'macos-26' || 'macos-26-intel', inputs.mode)) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+
+      - name: Load the release verification scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          sparse-checkout: scripts-workflow
+          persist-credentials: false
+
+      - name: Read the source Rust toolchain
+        id: rust
+        shell: bash
+        run: |
+          channel="$(awk -F '"' '/^channel = "/ { print $2 }' rust-toolchain.toml)"
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: feiliu-release
+          key: ${{ matrix.os }}-${{ matrix.target }}
+          workspaces: |
+            . -> target
 
       - uses: pnpm/action-setup@v6
         with:
@@ -48,108 +161,8 @@ jobs:
           node-version: '26.13.0'
           cache: pnpm
 
-      - name: Verify tag, version, branch and customizations
-        id: verify
+      - name: Prepare dependencies and sidecars
         shell: bash
-        run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo 'Invalid release tag.'
-            exit 1
-          fi
-          if git show-ref --verify --quiet "refs/tags/${RELEASE_TAG}"; then
-            git checkout --detach "refs/tags/${RELEASE_TAG}"
-          fi
-          package_version="$(node -p "require('./package.json').version")"
-          expected_tag="v${package_version}"
-          if [ "${RELEASE_TAG}" != "${expected_tag}" ]; then
-            echo "Tag ${RELEASE_TAG} does not match package version ${expected_tag}."
-            exit 1
-          fi
-
-          git fetch origin "${{ github.event.repository.default_branch }}"
-          if ! git merge-base --is-ancestor HEAD "origin/${{ github.event.repository.default_branch }}"; then
-            echo "The release tag must point to the default branch."
-            exit 1
-          fi
-
-          pnpm install --frozen-lockfile
-          pnpm custom:verify
-          pnpm format:check
-          pnpm typecheck
-          pnpm lint
-          pnpm test
-          pnpm workflow:check
-          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  prepare:
-    name: Prepare draft release
-    needs: check
-    runs-on: ubuntu-latest
-    outputs:
-      release_id: ${{ steps.release.outputs.id }}
-    steps:
-      - name: Create draft release
-        id: release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          target_commitish: ${{ needs.check.outputs.commit_sha }}
-          name: '飞流 Smart 客户端 ${{ env.RELEASE_TAG }}'
-          body: '正在构建 Windows 与 macOS 安装包。'
-          draft: true
-          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
-
-  build:
-    name: Build ${{ matrix.label }}
-    needs: [check, prepare]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Windows x64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            attest_path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*setup.exe
-          - label: macOS Apple Silicon
-            os: macos-latest
-            target: aarch64-apple-darwin
-            attest_path: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-          - label: macOS Intel
-            os: macos-latest
-            target: x86_64-apple-darwin
-            attest_path: target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.check.outputs.commit_sha }}
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: '1.99.1'
-          targets: ${{ matrix.target }}
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: feiliu-release
-          key: '${{ runner.os }}-${{ matrix.target }}'
-          workspaces: |
-            . -> target
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          run_install: false
-
-      - name: Install Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '26.13.0'
-          cache: pnpm
-
-      - name: Install dependencies and sidecars
         run: |
           pnpm install --frozen-lockfile
           pnpm run prebuild ${{ matrix.target }}
@@ -177,70 +190,130 @@ jobs:
               fi
             done
           else
-            echo 'No Developer ID certificate configured; using ad-hoc signing without notarization.'
             echo 'APPLE_SIGNING_IDENTITY=-' >> "$GITHUB_ENV"
           fi
 
-      - name: Build and upload installer
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_OPTIONS: '--max_old_space_size=4096'
-        with:
-          releaseId: ${{ needs.prepare.outputs.release_id }}
-          tagName: ${{ env.RELEASE_TAG }}
-          releaseName: '飞流 Smart 客户端 ${{ env.RELEASE_TAG }}'
-          releaseBody: 'Windows x64 与 macOS 双架构备选客户端。'
-          tauriScript: pnpm
-          args: --target ${{ matrix.target }}
-          includeUpdaterJson: false
-
-      - name: Attest installer
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: ${{ matrix.attest_path }}
-
-  publish:
-    name: Publish release
-    needs: [prepare, build]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Publish completed release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
-          PRERELEASE: ${{ contains(env.RELEASE_TAG, '-') }}
+      - name: Build and verify installers
         shell: bash
         run: |
-          cat > release-notes.md <<'EOF'
-          飞流 Smart 客户端备选版本。
+          pnpm build --target ${{ matrix.target }} ${{ matrix.flags }}
+          node release-tools/scripts-workflow/feiliu-installers.mjs ${{ matrix.platform }} "$RELEASE_TAG" "$(git rev-parse HEAD)"
 
-          - Windows x64：仅建议具备一定学习能力和软件配置经验的老手使用。
-          - macOS Intel：未测试，请谨慎使用。未配置 Apple 开发者证书时使用临时签名，未经 Apple 公证，可能出现系统安全提示。
-          - macOS Apple 芯片：未测试，请谨慎使用。未配置 Apple 开发者证书时使用临时签名，未经 Apple 公证，可能出现系统安全提示。
-          - 客户端不会自动升级；请在软件内手动检查更新。
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: verified-installers/*
 
-          教程和下载说明：https://guide.uutec.net
-          EOF
+      - name: Upload verified installers
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: verified-installers/*
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
 
-          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
-            -f name="飞流 Smart 客户端 ${RELEASE_TAG}" \
-            -F body=@release-notes.md \
-            -F draft=false \
-            -F prerelease="${PRERELEASE}" \
-            --silent
-
-  report_failure:
-    name: Report a failed release
-    if: failure()
-    needs: [check, prepare, build, publish]
+  arm_control:
+    name: Select the first verified Apple Silicon build
+    needs: check
+    if: needs.check.outputs.build == 'true' && inputs.mode == 'release'
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      run_id: ${{ steps.select.outputs.run_id }}
+      artifact_id: ${{ steps.select.outputs.artifact_id }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/github-script@v8
+        id: select
         with:
           script: |
-            await github.rest.issues.create({
-              ...context.repo,
-              title: `飞流发布 ${process.env.RELEASE_TAG} 构建失败`,
-              body: `安装包未全部通过构建，不应同步到网站。请检查并通过手动发布工作流重试。\n\n${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            const { selectArmInstaller } = await import(
+              `${process.env.GITHUB_WORKSPACE}/scripts-workflow/feiliu-arm-runner.mjs`
+            )
+            const { runId, artifact } = await selectArmInstaller({
+              github, context, core, tag: process.env.RELEASE_TAG,
+              preview: process.env.RELEASE_PREVIEW === 'true',
+            })
+            core.setOutput('run_id', runId)
+            core.setOutput('artifact_id', artifact.id)
+
+  publish:
+    name: Verify and publish the staged release
+    needs: [check, build, arm_control]
+    if: needs.check.outputs.build == 'true' && inputs.mode == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+    concurrency:
+      group: feiliu-publication
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-x86_64
+          path: delivery/windows-x86_64
+      - uses: actions/download-artifact@v7
+        with:
+          name: darwin-x86_64
+          path: delivery/darwin-x86_64
+      - uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.arm_control.outputs.run_id }}
+          artifact-ids: ${{ needs.arm_control.outputs.artifact_id }}
+          path: delivery/darwin-aarch64
+      - uses: actions/github-script@v8
+        env:
+          VERIFIED_COMMIT: ${{ needs.check.outputs.commit }}
+        with:
+          script: |
+            const { publishInstallers } = await import(
+              `${process.env.GITHUB_WORKSPACE}/scripts-workflow/feiliu-publish.mjs`
+            )
+            const directories = Object.fromEntries(
+              ['windows-x86_64', 'darwin-x86_64', 'darwin-aarch64'].map(platform => [platform, 'delivery/' + platform]),
+            )
+            await publishInstallers({
+              github, context, core, directories, tag: process.env.RELEASE_TAG, commit: process.env.VERIFIED_COMMIT,
+              preview: process.env.RELEASE_PREVIEW === 'true',
+            })
+
+  report_failure:
+    name: Report the blocked release
+    if: ${{ always() && inputs.mode == 'release' && !inputs.preview &&
+      (needs.check.result != 'success' ||
+        (needs.check.outputs.build == 'true' && needs.publish.result != 'success')) }}
+    needs: [check, build, arm_control, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/github-script@v8
+        env:
+          PHASES: ${{ toJSON(needs) }}
+        with:
+          script: |
+            const { reportBlocked } = await import(
+              `${process.env.GITHUB_WORKSPACE}/scripts-workflow/feiliu-release-state.mjs`
+            )
+            const phases = Object.entries(JSON.parse(process.env.PHASES))
+              .map(([job, detail]) => `${job}: ${detail.result}`)
+              .join(' / ')
+            await reportBlocked({
+              github, context, tag: process.env.RELEASE_TAG,
+              detail: '正式发布尚未完成。下一次上游同步会检查是否可以补跑。\n\n' + phases,
             })

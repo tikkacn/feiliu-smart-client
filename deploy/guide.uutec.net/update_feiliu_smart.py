@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 import re
 import sqlite3
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -18,13 +20,11 @@ from software_sync_common import (
     public_download_url,
     sha256_file,
     to_local_time,
-    upload_file_to_r2,
     write_meta,
 )
 
 API_URL = 'https://api.github.com/repos/tikkacn/feiliu-smart-client/releases/latest'
 GITHUB_REPO = 'tikkacn/feiliu-smart-client'
-DOWNLOAD_DIR = Path('/www/wwwroot/guide.uutec.net/public/downloads')
 SYNC_DIR = Path('/www/wwwroot/guide.uutec.net/data/software-sync')
 META_PATH = SYNC_DIR / 'feiliu-smart.json'
 MANIFEST_PATH = SYNC_DIR / 'feiliu-smart-latest.json'
@@ -32,9 +32,7 @@ MANIFEST_OBJECT = 'feiliu-smart/latest.json'
 
 ASSET_SPECS = {
     'windows-x86_64': {
-        'pattern': re.compile(r'^Clash\.Verge_[0-9][0-9A-Za-z.+-]*_x64-setup\.exe$'),
-        'file': DOWNLOAD_DIR / 'feiliu-smart-windows-x64.exe',
-        'object': 'feiliu-smart/feiliu-smart-windows-x64.exe',
+        'suffix': 'x64-setup.exe',
         'slug': 'feiliu-smart-windows-x64',
         'title': '飞流 Smart 客户端（Windows 备选）',
         'summary': '功能较多，作为 Windows 64 位备选客户端下载。',
@@ -43,9 +41,7 @@ ASSET_SPECS = {
         'sort_order': 5,
     },
     'darwin-x86_64': {
-        'pattern': re.compile(r'^Clash\.Verge_[0-9][0-9A-Za-z.+-]*_x64\.dmg$'),
-        'file': DOWNLOAD_DIR / 'feiliu-smart-macos-x64.dmg',
-        'object': 'feiliu-smart/feiliu-smart-macos-x64.dmg',
+        'suffix': 'x64.dmg',
         'slug': 'feiliu-smart-macos-x64',
         'title': '飞流 Smart 客户端（macOS Intel 备选）',
         'summary': '适用于 Intel 芯片 Mac 的备选客户端。',
@@ -54,9 +50,7 @@ ASSET_SPECS = {
         'sort_order': 6,
     },
     'darwin-aarch64': {
-        'pattern': re.compile(r'^Clash\.Verge_[0-9][0-9A-Za-z.+-]*_aarch64\.dmg$'),
-        'file': DOWNLOAD_DIR / 'feiliu-smart-macos-arm64.dmg',
-        'object': 'feiliu-smart/feiliu-smart-macos-arm64.dmg',
+        'suffix': 'aarch64.dmg',
         'slug': 'feiliu-smart-macos-arm64',
         'title': '飞流 Smart 客户端（macOS Apple 芯片备选）',
         'summary': '适用于 M 系列 Apple 芯片 Mac 的备选客户端。',
@@ -76,20 +70,17 @@ def load_previous_meta():
         return {}
 
 
-def select_assets(release):
+def select_assets(release, version):
     selected = {}
     for platform, spec in ASSET_SPECS.items():
+        name = 'Clash.Verge_{}_{}'.format(version, spec['suffix'])
         matches = [
             asset
             for asset in release.get('assets', [])
-            if spec['pattern'].match(asset.get('name', ''))
+            if asset.get('name') == name and asset.get('state') == 'uploaded'
         ]
         if len(matches) != 1:
-            raise SystemExit(
-                'expected one asset for {}, found {} using {}'.format(
-                    platform, len(matches), spec['pattern'].pattern
-                )
-            )
+            raise RuntimeError('expected one published installer named {}'.format(name))
         selected[platform] = matches[0]
     return selected
 
@@ -105,39 +96,82 @@ def asset_identity(asset):
     }
 
 
-def sync_asset(platform, spec, asset, previous):
+def validate_release_manifest(release, version, selected):
+    meta = [a for a in release.get('assets', []) if a['name'] == 'feiliu-release.json']
+    if not meta:
+        # Releases already in use predate the explicit platform manifest.
+        return
+    if len(meta) != 1:
+        raise RuntimeError('expected one release manifest')
+    identity = asset_identity(meta[0])
+    if not identity['digest']:
+        raise RuntimeError('release manifest lacks a sha256 digest')
+    with tempfile.TemporaryDirectory(dir=SYNC_DIR) as directory:
+        path = Path(directory) / 'release.json'
+        download_file(identity['url'], path, expected_size=identity['size'],
+                      expected_digest=identity['digest'])
+        manifest = json.loads(path.read_text(encoding='utf-8'))
+    if (manifest.get('version') != version
+            or manifest.get('commit') != release.get('target_commitish')):
+        raise RuntimeError('release manifest does not match the published version and commit')
+    for platform, asset in selected.items():
+        identity = asset_identity(asset)
+        entry = manifest.get('platforms', {}).get(platform, {})
+        if (entry.get('name') != identity['name'] or entry.get('size') != identity['size']
+                or 'sha256:' + entry.get('sha256', '') != identity['digest']):
+            raise RuntimeError('release manifest digest mismatch for ' + platform)
+
+
+def remote_digest(client, key, head):
+    args = {'Bucket': R2_BUCKET, 'Key': key}
+    if head.get('ETag'):
+        args['IfMatch'] = head['ETag']
+    result = client.get_object(**args)
+    body = result['Body']
+    digest = hashlib.sha256()
+    try:
+        for chunk in body.iter_chunks(chunk_size=1024 * 1024):
+            digest.update(chunk)
+    finally:
+        body.close()
+    return 'sha256:' + digest.hexdigest()
+
+
+def sync_asset(client, platform, version, asset, previous):
     identity = asset_identity(asset)
-    if not identity['url'] or not identity['size']:
+    if not identity['url'] or not identity['size'] or not identity['digest']:
         raise RuntimeError('release asset is incomplete: {}'.format(identity['name']))
 
-    old_identity = previous.get('assets', {}).get(platform, {}).get('identity', {})
-    local_matches = spec['file'].exists() and spec['file'].stat().st_size == identity['size']
-    if local_matches and old_identity != identity:
-        local_matches = bool(identity['digest']) and (
-            'sha256:' + sha256_file(spec['file']) == identity['digest']
-        )
-
-    downloaded = not local_matches
-    if downloaded:
-        download_file(
-            identity['url'],
-            spec['file'],
-            expected_size=identity['size'],
-            expected_digest=identity['digest'],
-        )
-        finish_permissions(spec['file'])
-
-    remote = head_r2_object(spec['object'])
-    remote_matches = remote and int(remote.get('ContentLength', -1)) == identity['size']
-    if downloaded or not remote_matches:
-        upload_file_to_r2(spec['file'], spec['object'])
-
-    sha256 = sha256_file(spec['file'])
+    sha256 = identity['digest'][len('sha256:'):]
+    key = 'feiliu-smart/releases/v{}/{}/{}'.format(version, sha256, identity['name'])
+    prior = previous.get('assets', {}).get(platform, {})
+    head = head_r2_object(key, client=client)
+    if not head:
+        with tempfile.TemporaryDirectory(dir=SYNC_DIR) as directory:
+            path = Path(directory) / identity['name']
+            download_file(identity['url'], path, expected_size=identity['size'],
+                          expected_digest=identity['digest'])
+            if sha256_file(path) != sha256:
+                raise RuntimeError('download digest mismatch for ' + identity['name'])
+            with path.open('rb') as handle:
+                client.put_object(
+                    Bucket=R2_BUCKET, Key=key, Body=handle, ContentLength=identity['size'],
+                    ContentType='application/octet-stream',
+                    CacheControl='public, max-age=31536000, immutable',
+                )
+        head = head_r2_object(key, client=client)
+    if not head or int(head.get('ContentLength', -1)) != identity['size']:
+        raise RuntimeError('versioned R2 object has the wrong size: ' + key)
+    already_verified = (prior.get('key') == key and prior.get('sha256') == sha256
+                        and bool(head.get('ETag')) and prior.get('etag') == head['ETag'])
+    if not already_verified and remote_digest(client, key, head) != identity['digest']:
+        raise RuntimeError('versioned R2 object has an unexpected digest: ' + key)
     return {
         'identity': identity,
-        'downloaded': downloaded,
+        'key': key,
+        'etag': head.get('ETag'),
         'sha256': sha256,
-        'url': public_download_url(spec['object'], identity['updated_at']),
+        'url': public_download_url(key, sha256[:12]),
     }
 
 
@@ -229,14 +263,20 @@ def main():
 
     tag_name = release.get('tag_name', '')
     version = tag_name.lstrip('vV')
-    if not re.match(r'^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$', version):
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise SystemExit('unsupported release version: {}'.format(tag_name))
 
     previous = load_previous_meta()
-    selected = select_assets(release)
+    previous_version = (previous.get('stable_version') or previous.get('tag_name', '')).lstrip('vV')
+    if (re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', previous_version)
+            and tuple(map(int, previous_version.split('.'))) > tuple(map(int, version.split('.')))):
+        raise RuntimeError('refusing to roll back published distribution from ' + previous_version)
+    selected = select_assets(release, version)
+    validate_release_manifest(release, version, selected)
+    client = create_r2_client()
     synced_assets = {
-        platform: sync_asset(platform, spec, selected[platform], previous)
-        for platform, spec in ASSET_SPECS.items()
+        platform: sync_asset(client, platform, version, selected[platform], previous)
+        for platform in ASSET_SPECS
     }
 
     manifest = {
@@ -255,10 +295,11 @@ def main():
         },
     }
 
-    upload_manifest(manifest)
     update_software_records(release, synced_assets)
+    upload_manifest(manifest)
     meta = {
         'tag_name': tag_name,
+        'stable_version': version,
         'html_url': release.get('html_url', ''),
         'published_at': release.get('published_at', ''),
         'synced_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),

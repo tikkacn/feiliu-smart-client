@@ -32,14 +32,13 @@ jobs:
         uses: actions/github-script@v8
         with:
           script: |
+            const { checkTag } = await import(`${process.env.GITHUB_WORKSPACE}/scripts-workflow/feiliu-release-state.mjs`)
             const { data: release } = await github.rest.repos.getLatestRelease({
               owner: 'clash-verge-rev',
               repo: 'clash-verge-rev',
             })
-            if (release.draft || release.prerelease || !/^v\d+\.\d+\.\d+$/.test(release.tag_name)) {
-              throw new Error(`Unsupported upstream stable tag: ${release.tag_name}`)
-            }
-            core.setOutput('tag', release.tag_name)
+            if (release.draft || release.prerelease) throw new Error('Upstream latest release is not stable.')
+            core.setOutput('tag', checkTag(release.tag_name))
 
       - name: Merge upstream stable release
         id: merge
@@ -51,6 +50,7 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git remote add upstream https://github.com/clash-verge-rev/clash-verge-rev.git
           git fetch --no-tags upstream "refs/tags/${UPSTREAM_TAG}"
+          echo "upstream_commit=$(git rev-parse 'FETCH_HEAD^{commit}')" >> "$GITHUB_OUTPUT"
 
           if git merge-base --is-ancestor FETCH_HEAD HEAD; then
             echo 'result=unchanged' >> "$GITHUB_OUTPUT"
@@ -70,62 +70,25 @@ jobs:
               echo 'conflicts<<EOF'
               printf '%s\n' "$conflicts"
               echo 'EOF'
-              echo 'result=conflict'
             } >> "$GITHUB_OUTPUT"
             git merge --abort
-            exit 0
+            echo 'Upstream merge requires manual conflict resolution.' >&2
+            exit 1
           fi
 
           git commit --no-edit
           echo 'result=merged' >> "$GITHUB_OUTPUT"
 
-      - name: Report merge conflicts
-        if: steps.merge.outputs.result == 'conflict'
-        uses: actions/github-script@v8
+      - name: Verify that the client version matches upstream
         env:
-          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
           UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
-        with:
-          script: |
-            const title = '上游自动同步需要人工处理'
-            const body = [
-              `自动合并上游正式标签 ${process.env.UPSTREAM_TAG} 时发生冲突，未推送任何代码。`,
-              '',
-              '冲突文件：',
-              '```',
-              process.env.CONFLICTS || '(无法取得文件列表)',
-              '```',
-              '',
-              `检查运行：${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-            ].join('\n')
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              per_page: 100,
-            })
-            const existing = issues.find((issue) => issue.title === title)
-            if (existing) {
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: existing.number,
-                body,
-              })
-            } else {
-              await github.rest.issues.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title,
-                body,
-              })
-            }
-
-      - name: Stop when manual conflict resolution is required
-        if: steps.merge.outputs.result == 'conflict'
+        shell: bash
         run: |
-          echo 'Upstream merge requires manual conflict resolution.'
-          exit 1
+          tag="v$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$UPSTREAM_TAG" ]; then
+            echo "Client version $tag differs from $UPSTREAM_TAG" >&2
+            exit 1
+          fi
 
       - name: Install system dependencies
         if: steps.merge.outputs.result == 'merged'
@@ -171,83 +134,65 @@ jobs:
         if: steps.merge.outputs.result == 'merged'
         run: git push origin "HEAD:${{ github.event.repository.default_branch }}"
 
-      - name: Close resolved merge-conflict report
-        if: steps.merge.outputs.result != 'conflict'
+      - name: Reconcile the matching Feiliu release
+        id: reconcile
         uses: actions/github-script@v8
         env:
           UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
+          UPSTREAM_COMMIT: ${{ steps.merge.outputs.upstream_commit }}
         with:
           script: |
-            const title = '上游自动同步需要人工处理'
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              per_page: 100,
-            })
-            const existing = issues.find((issue) => issue.title === title)
-            if (!existing) return
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: existing.number,
-              body: `上游 ${process.env.UPSTREAM_TAG || '正式版'} 已完成合并，自动同步恢复。`,
-            })
-            await github.rest.issues.update({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: existing.number,
-              state: 'closed',
-            })
-
-      - name: Release a matching new upstream version
-        if: steps.merge.outputs.result != 'conflict'
-        uses: actions/github-script@v8
-        env:
-          UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
-        with:
-          script: |
-            const fs = require('node:fs')
             const { execFileSync } = require('node:child_process')
-            const version = JSON.parse(fs.readFileSync('package.json', 'utf8')).version
-            const tag = `v${version}`
-            if (tag !== process.env.UPSTREAM_TAG) {
-              core.info(`Local version ${tag} differs from upstream stable ${process.env.UPSTREAM_TAG}; no automatic release.`)
-              return
+            const { reconcileRelease } = await import(
+              `${process.env.GITHUB_WORKSPACE}/scripts-workflow/feiliu-release-state.mjs`
+            )
+            const tag = process.env.UPSTREAM_TAG
+            const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
+            const commit = git('rev-parse', 'HEAD')
+            const checkSource = (source) => {
+              git('merge-base', '--is-ancestor', process.env.UPSTREAM_COMMIT, source)
+              git('merge-base', '--is-ancestor', source, commit)
+              const version = JSON.parse(git('show', `${source}:package.json`)).version
+              if (`v${version}` !== tag) throw new Error(`Source version ${version} differs from upstream ${tag}`)
             }
             execFileSync('node', ['scripts/verify-customizations.mjs'], { stdio: 'inherit' })
-            try {
-              await github.rest.git.getRef({ ...context.repo, ref: `tags/${tag}` })
-              core.info(`${tag} already exists; never move or overwrite a release tag.`)
-              return
-            } catch (error) {
-              if (error.status !== 404) throw error
-            }
-            const releases = await github.paginate(github.rest.repos.listReleases, {
-              ...context.repo,
-              per_page: 100,
-            })
-            if (releases.some(release => release.tag_name === tag)) {
-              core.info(`A release or draft already exists for ${tag}.`)
-              return
-            }
-            const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
-            await github.rest.git.createRef({ ...context.repo, ref: `refs/tags/${tag}`, sha })
-            // GITHUB_TOKEN tag pushes do not trigger push workflows. Dispatch explicitly.
-            await github.rest.actions.createWorkflowDispatch({
-              ...context.repo,
-              workflow_id: 'release.yml',
-              ref: context.payload.repository.default_branch,
-              inputs: { tag },
-            })
+            await reconcileRelease({ github, context, core, tag, commit, checkSource })
 
-      - name: Report failed validation or release dispatch
-        if: failure() && steps.merge.outputs.result != 'conflict'
+      - name: Check the public download manifest
+        id: distribution
         uses: actions/github-script@v8
+        env:
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
         with:
           script: |
-            await github.rest.issues.create({
-              ...context.repo,
-              title: '上游同步验证或自动发布失败',
-              body: `自动流程未完成，请检查验证结果或重新运行指定标签的发布工作流。\n\n${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-            })
+            const { findRelease, checkDistribution, closeReport } = await import(
+              `${process.env.GITHUB_WORKSPACE}/scripts-workflow/feiliu-release-state.mjs`
+            )
+            const tag = process.env.UPSTREAM_TAG
+            const release = await findRelease(github, context.repo, tag)
+            if (release && !release.draft && await checkDistribution(release)) {
+              await closeReport(github, context.repo, tag)
+            }
+
+      - name: Report the blocked upstream version
+        if: failure()
+        uses: actions/github-script@v8
+        env:
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+          RELEASE_STATE: ${{ steps.reconcile.outcome }}
+          DISTRIBUTION_STATE: ${{ steps.distribution.outcome }}
+        with:
+          script: |
+            const { reportBlocked } = await import(
+              `${process.env.GITHUB_WORKSPACE}/scripts-workflow/feiliu-release-state.mjs`
+            )
+            const conflicts = process.env.CONFLICTS
+            const detail = conflicts
+              ? ['上游源码合并需要人工处理。', '', ...conflicts.split('\n').map(path => '    ' + path)].join('\n')
+              : process.env.DISTRIBUTION_STATE === 'failure'
+                ? 'GitHub 已发布，公开分发清单尚未同步或校验失败。请检查 aaPanel 分发任务。'
+                : process.env.RELEASE_STATE === 'failure'
+                  ? '版本校验或发布补跑受阻。请查看运行记录确认具体原因。'
+                  : '上游版本检查、合并验证或推送失败。请查看失败步骤。'
+            await reportBlocked({ github, context, tag: process.env.UPSTREAM_TAG, detail })

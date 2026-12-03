@@ -54,6 +54,8 @@ jobs:
           pnpm test
           pnpm knip:check
           node scripts/check-architecture.mjs listen emit invoke
+          node --test scripts-workflow/feiliu-release.test.mjs
+          python3 -B deploy/guide.uutec.net/test_update_feiliu_smart.py
 
       - name: Check backend boundaries
         run: |

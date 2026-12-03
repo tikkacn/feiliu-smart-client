@@ -8,9 +8,17 @@ guide site's SQLite database:
 - macOS Intel (`.dmg`)
 - macOS Apple Silicon (`.dmg`)
 
-The script deliberately requires all three release assets before changing the
-database. It then uploads a short-lived `feiliu-smart/latest.json` manifest,
-which the desktop client's manual update button reads.
+The script checks all three release assets against GitHub's digests and the
+release's platform manifest when present. Each installer is stored under
+`feiliu-smart/releases/v{version}/{sha256}/{filename}`. The script reads back
+and verifies the objects before updating the guide database and
+`feiliu-smart/latest.json`, which the desktop client's manual update button
+reads. An interrupted sync leaves the last complete manifest available and
+reuses verified objects on retry.
+
+The upstream sync workflow checks the public manifest against the published
+release after a 30-minute grace period. It reports version or digest mismatches
+on its next scheduled run.
 
 Deploy the script beside the guide site's existing
 `software_sync_common.py`. The server's existing R2 environment file provides
