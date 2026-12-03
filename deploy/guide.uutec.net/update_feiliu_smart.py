@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 from software_sync_common import (
     DB_PATH,
@@ -158,30 +159,32 @@ def sync_asset(client, platform, version, asset, previous):
                     Bucket=R2_BUCKET, Key=key, Body=handle, ContentLength=identity['size'],
                     ContentType='application/octet-stream',
                     CacheControl='public, max-age=31536000, immutable',
+                    IfNoneMatch='*',
                 )
         head = head_r2_object(key, client=client)
     if not head or int(head.get('ContentLength', -1)) != identity['size']:
         raise RuntimeError('versioned R2 object has the wrong size: ' + key)
     already_verified = (prior.get('key') == key and prior.get('sha256') == sha256
                         and bool(head.get('ETag')) and prior.get('etag') == head['ETag'])
-    if not already_verified and remote_digest(client, key, head) != identity['digest']:
-        raise RuntimeError('versioned R2 object has an unexpected digest: ' + key)
+    url = public_download_url(key, sha256[:12])
+    if not already_verified:
+        if remote_digest(client, key, head) != identity['digest']:
+            raise RuntimeError('versioned R2 object has an unexpected digest: ' + key)
+        request = Request(url, method='HEAD', headers={'User-Agent': 'Feiliu guide sync'})
+        with urlopen(request, timeout=20) as response:
+            if response.status != 200 or int(response.headers.get('Content-Length', '-1')) != identity['size']:
+                raise RuntimeError('public download verification failed: ' + url)
     return {
         'identity': identity,
         'key': key,
         'etag': head.get('ETag'),
         'sha256': sha256,
-        'url': public_download_url(key, sha256[:12]),
+        'url': url,
     }
 
 
 def upload_manifest(manifest):
     payload = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
-    temporary = MANIFEST_PATH.with_name(MANIFEST_PATH.name + '.tmp')
-    temporary.write_bytes(payload)
-    temporary.replace(MANIFEST_PATH)
-    finish_permissions(MANIFEST_PATH)
-
     client = create_r2_client()
     client.put_object(
         Bucket=R2_BUCKET,
@@ -192,14 +195,20 @@ def upload_manifest(manifest):
         CacheControl='no-cache, no-store, must-revalidate',
     )
     head = head_r2_object(MANIFEST_OBJECT, client=client)
-    if not head or int(head.get('ContentLength', -1)) != len(payload):
+    digest = 'sha256:' + hashlib.sha256(payload).hexdigest()
+    if (not head or int(head.get('ContentLength', -1)) != len(payload)
+            or remote_digest(client, MANIFEST_OBJECT, head) != digest):
         raise RuntimeError('R2 manifest upload verification failed')
+    temporary = MANIFEST_PATH.with_name(MANIFEST_PATH.name + '.tmp')
+    temporary.write_bytes(payload)
+    temporary.replace(MANIFEST_PATH)
+    finish_permissions(MANIFEST_PATH)
 
 
 def update_software_records(release, synced_assets):
     now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     published_at = to_local_time(release.get('published_at', ''))
-    connection = sqlite3.connect(DB_PATH)
+    connection = sqlite3.connect(DB_PATH, timeout=20)
     try:
         cursor = connection.cursor()
         for platform, spec in ASSET_SPECS.items():
@@ -312,4 +321,13 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    from fcntl import LOCK_EX, LOCK_NB, flock
+
+    ensure_base_dirs()
+    with (SYNC_DIR / 'feiliu-smart.lock').open('a') as lock:
+        try:
+            flock(lock, LOCK_EX | LOCK_NB)
+        except BlockingIOError:
+            print('Another Feiliu distribution sync is running.')
+        else:
+            main()

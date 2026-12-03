@@ -184,7 +184,7 @@ export async function checkDistribution(
   get = fetch,
   now = Date.now(),
 ) {
-  if (now - Date.parse(release.published_at) < 30 * 60 * 1000) return false
+  if (now - Date.parse(release.published_at) < 90 * 60 * 1000) return false
   const version = checkTag(release.tag_name).slice(1)
   const response = await get(
     'https://soft.uutec.net/feiliu-smart/latest.json',
