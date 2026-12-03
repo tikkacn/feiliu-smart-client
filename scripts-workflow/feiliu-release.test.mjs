@@ -197,8 +197,8 @@ test('published versions skip all upload work, even on explicit reruns', async (
   assert.deepEqual(calls, [])
 })
 
-test('the publication preview accepts a complete set and rejects a replaced file', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'feiliu-preview-'))
+function stageFixture() {
+  const root = mkdtempSync(join(tmpdir(), 'feiliu-stage-test-'))
   const specs = {
     'windows-x86_64': ['x64-setup.exe'],
     'darwin-x86_64': ['x64.dmg', 'x64.app.tar.gz'],
@@ -220,6 +220,11 @@ test('the publication preview accepts a complete set and rejects a replaced file
       JSON.stringify({ tag, commit, platform, files }),
     )
   }
+  return directories
+}
+
+test('the publication preview accepts a complete set and rejects a replaced file', async () => {
+  const directories = stageFixture()
   const request = {
     github: {},
     context,
@@ -235,4 +240,70 @@ test('the publication preview accepts a complete set and rejects a replaced file
     'changed',
   )
   await assert.rejects(publishInstallers(request), /failed digest validation/)
+})
+
+test('only a draft can receive verified files and its pinned tag governs the commit', async () => {
+  const assets = []
+  const draft = {
+    id: 17,
+    draft: true,
+    tag_name: tag,
+    target_commitish: 'dev',
+    assets,
+  }
+  const history = []
+  const github = {
+    paginate: {
+      async *iterator(method) {
+        yield { data: method() }
+      },
+    },
+    rest: {
+      issues: { listForRepo: () => [] },
+      repos: {
+        listReleases: () => [draft],
+        async getLatestRelease() {
+          return { data: { tag_name: 'v2.5.10' } }
+        },
+        async getCommit() {
+          return { data: { sha: commit } }
+        },
+        async getRelease() {
+          return { data: draft }
+        },
+        async uploadReleaseAsset({ name, data }) {
+          assert.equal(draft.draft, true)
+          const asset = {
+            name,
+            size: data.length,
+            digest: 'sha256:' + fileDigest(data),
+            state: 'uploaded',
+          }
+          assets.push(asset)
+          history.push(name)
+          return { data: asset }
+        },
+        async updateRelease() {
+          assert.equal(assets.length, 6)
+          draft.draft = false
+          history.push('publish')
+          return { data: draft }
+        },
+      },
+    },
+  }
+  const directories = stageFixture()
+  const request = {
+    github,
+    context,
+    core,
+    tag,
+    commit,
+    directories,
+    preview: false,
+  }
+  await publishInstallers(request)
+  await publishInstallers(request)
+  assert.equal(history.length, 7)
+  assert.deepEqual(history.slice(-2), ['feiliu-release.json', 'publish'])
 })

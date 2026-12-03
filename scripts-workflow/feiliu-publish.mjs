@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { fileDigest, verifyInstallers } from './feiliu-installers.mjs'
-import { checkTag, closeReport, findRelease } from './feiliu-release-state.mjs'
+import {
+  checkTag,
+  closeReport,
+  findRelease,
+  getTaggedCommit,
+} from './feiliu-release-state.mjs'
 
 const notes = [
   '飞流 Smart 客户端备选版本。',
@@ -25,10 +30,11 @@ async function requireDraft(github, repo, releaseId, tag, commit) {
     ...repo,
     release_id: releaseId,
   })
+  const source = data.target_commitish
   if (
     !data.draft ||
     data.tag_name !== tag ||
-    data.target_commitish !== commit
+    (/^[0-9a-f]{40}$/.test(source) && source !== commit)
   ) {
     throw new Error(`Draft ${tag} changed during publication`)
   }
@@ -94,11 +100,7 @@ export async function publishInstallers({
   if (preview) return
 
   await verifyLatestVersion(github, repo, tag)
-  const { data: tagged } = await github.rest.repos.getCommit({
-    ...repo,
-    ref: `tags/${tag}`,
-  })
-  if (tagged.sha !== commit)
+  if ((await getTaggedCommit(github, repo, tag)) !== commit)
     throw new Error(`Tag ${tag} changed during the build`)
   const release = await findRelease(github, repo, tag)
   if (release && !release.draft) return
@@ -158,6 +160,9 @@ export async function publishInstallers({
     ) {
       throw new Error(`Draft is missing verified file ${file.name}`)
     }
+  }
+  if ((await getTaggedCommit(github, repo, tag)) !== commit) {
+    throw new Error(`Tag ${tag} changed during publication`)
   }
   const { data: published } = await github.rest.repos.updateRelease({
     ...repo,

@@ -23,7 +23,7 @@ export async function findRelease(github, repo, tag) {
   return null
 }
 
-async function getTaggedCommit(github, repo, tag) {
+export async function getTaggedCommit(github, repo, tag) {
   try {
     const { data } = await github.rest.repos.getCommit({
       ...repo,
@@ -116,7 +116,10 @@ export async function reconcileRelease({
   const source = pinned ?? release?.target_commitish ?? commit
   if (!/^[0-9a-f]{40}$/.test(source))
     throw new Error(`Invalid pinned source for ${tag}`)
-  if (release?.target_commitish && release.target_commitish !== source) {
+  if (
+    /^[0-9a-f]{40}$/.test(release?.target_commitish) &&
+    release.target_commitish !== source
+  ) {
     throw new Error(`${tag} draft points to a different source commit`)
   }
   checkSource(source)

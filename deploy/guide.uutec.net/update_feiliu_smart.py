@@ -112,8 +112,10 @@ def validate_release_manifest(release, version, selected):
         download_file(identity['url'], path, expected_size=identity['size'],
                       expected_digest=identity['digest'])
         manifest = json.loads(path.read_text(encoding='utf-8'))
-    if (manifest.get('version') != version
-            or manifest.get('commit') != release.get('target_commitish')):
+    tag_url = 'https://api.github.com/repos/{}/commits/tags/v{}'.format(GITHUB_REPO, version)
+    commit = fetch_json(tag_url).get('sha', '')
+    if (not re.fullmatch(r'[a-f0-9]{40}', commit) or manifest.get('version') != version
+            or manifest.get('commit') != commit):
         raise RuntimeError('release manifest does not match the published version and commit')
     for platform, asset in selected.items():
         identity = asset_identity(asset)
