@@ -1,6 +1,6 @@
 use crate::{
     cmd::{CmdResult, coded_error},
-    feat,
+    core::CoreManager,
     smart::{
         self,
         model::{NetworkOperator, RemoteClassificationManifest, SmartClassificationSyncResult, SmartNetworkState},
@@ -40,7 +40,7 @@ pub async fn set_smart_network(
 async fn apply_smart_network(
     previous_network: Option<SmartNetworkState>,
 ) -> CmdResult<crate::core::validate::ValidationOutcome> {
-    match feat::enhance_profiles().await {
+    match CoreManager::global().update_config_forced().await {
         Ok(outcome) if outcome.is_valid() => {
             crate::core::handle::Handle::refresh_clash();
             crate::core::notify::announce(crate::core::notify::Refresh::Proxies);

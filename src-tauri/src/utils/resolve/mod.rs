@@ -1,8 +1,6 @@
 use crate::core::notify::NoticeStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Result;
-
 use crate::{
     config::Config,
     core::{
@@ -14,7 +12,7 @@ use crate::{
         service::{SERVICE_MANAGER, ServiceManager},
         tray::Tray,
     },
-    core::{auto_backup::AutoBackupManager, lightweight::auto_lightweight_boot},
+    core::{auto_backup, lightweight::auto_lightweight_boot},
     feat,
     process::AsyncHandler,
     utils::{init, server, window_manager::WindowManager},
@@ -96,18 +94,6 @@ async fn resolve_setup() {
     resolve_done();
 }
 
-pub async fn resolve_reset_async() -> Result<(), anyhow::Error> {
-    CoreManager::global().stop_core().await?;
-
-    #[cfg(target_os = "macos")]
-    {
-        use dns::restore_public_dns;
-        restore_public_dns().await?;
-    }
-
-    Ok(())
-}
-
 fn init_scheme() {
     logging_error!(Type::Setup, init::init_scheme());
 }
@@ -162,7 +148,7 @@ async fn init_auto_lightweight_boot() {
 }
 
 async fn init_auto_backup() {
-    logging_error!(Type::Setup, AutoBackupManager::global().init().await);
+    auto_backup::init().await;
 }
 
 // Upstream has no session-end signal support on Linux; see crates/clash-verge-signal.

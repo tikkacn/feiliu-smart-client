@@ -1,6 +1,9 @@
 name: Sync Upstream Stable
 
 on:
+  push:
+    branches: [dev]
+    paths: [package.json, src-tauri/tauri.conf.json]
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
@@ -20,7 +23,7 @@ env:
 jobs:
   sync:
     name: Merge verified upstream changes
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -64,6 +67,8 @@ jobs:
           # Keep the fork's workflows even when upstream adds or edits its own.
           git rm -r -f --ignore-unmatch -- .github/workflows
           git restore --source=HEAD --staged --worktree -- .github/workflows
+          git show HEAD:scripts-workflow/feiliu-sync.mjs > "$RUNNER_TEMP/feiliu-sync.mjs"
+          node "$RUNNER_TEMP/feiliu-sync.mjs"
           conflicts="$(git diff --name-only --diff-filter=U)"
           if [ -n "$conflicts" ]; then
             {
@@ -76,7 +81,6 @@ jobs:
             exit 1
           fi
 
-          git commit --no-edit
           echo 'result=merged' >> "$GITHUB_OUTPUT"
 
       - name: Verify that the client version matches upstream
@@ -96,11 +100,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libxslt1.1 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
+      - name: Read the source Rust toolchain
+        if: steps.merge.outputs.result == 'merged'
+        id: rust
+        shell: bash
+        run: |
+          channel="$(awk -F '"' '/^channel = "/ { print $2 }' rust-toolchain.toml)"
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust
         if: steps.merge.outputs.result == 'merged'
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: '1.99.1'
+          toolchain: ${{ steps.rust.outputs.channel }}
           components: rustfmt
 
       - name: Install pnpm
@@ -113,22 +126,48 @@ jobs:
         if: steps.merge.outputs.result == 'merged'
         uses: actions/setup-node@v7
         with:
-          node-version: '26.13.0'
+          node-version: '26.15.0'
           cache: pnpm
+
+      - name: Finalize the candidate merge
+        if: steps.merge.outputs.result == 'merged'
+        env:
+          LOCKS: ${{ steps.merge.outputs.locks }}
+          FORMATS: ${{ steps.merge.outputs.format_files }}
+        run: |
+          if [[ "$LOCKS" == *Cargo.lock* ]]; then
+            cargo tree --workspace --depth 0
+          fi
+          if [[ "$LOCKS" == *pnpm-lock.yaml* ]]; then
+            pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts
+          fi
+          read -ra locks <<< "$LOCKS"
+          node "$RUNNER_TEMP/feiliu-sync.mjs" verify-locks "${locks[@]}"
+          pnpm install --frozen-lockfile
+          if [[ -n "$FORMATS" ]]; then
+            read -ra files <<< "$FORMATS"
+            pnpm exec biome format --write "${files[@]}"
+            git add -- "${files[@]}"
+          fi
+          pnpm run prebuild x86_64-unknown-linux-gnu
+          mkdir -p dist
+          touch dist/index.html
+          pnpm gen:contract
+          git add -- src/services/bindings.ts
+          git commit --no-edit
 
       - name: Verify merged code and customizations
         if: steps.merge.outputs.result == 'merged'
         run: |
-          pnpm install --frozen-lockfile
           pnpm custom:verify
           pnpm format:check
           pnpm lint
           pnpm typecheck
           pnpm test
           pnpm workflow:check
+          node --test scripts-workflow/feiliu-release.test.mjs
           cargo fmt --manifest-path ./src-tauri/Cargo.toml --all -- --check
-          pnpm run prebuild x86_64-unknown-linux-gnu
-          cargo check --workspace --locked
+          cargo check --workspace --locked --all-targets
 
       - name: Push verified merge
         if: steps.merge.outputs.result == 'merged'

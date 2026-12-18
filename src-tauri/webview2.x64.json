@@ -14,21 +14,11 @@
       "nsis": {
         "displayLanguageSelector": true,
         "installerIcon": "icons/icon.ico",
-        "languages": ["SimpChinese", "English", "Russian"],
+        "languages": ["SimpChinese", "English", "Russian", "Vietnamese"],
         "installMode": "perMachine",
         "installerHooks": "./packages/windows/core-hashes.nsh",
         "template": "./packages/windows/installer.nsi"
       }
-    }
-  },
-  "plugins": {
-    "updater": {
-      "active": false,
-      "dialog": false,
-      "endpoints": [
-        "https://github.com/tikkacn/feiliu-smart-client/releases/download/updater/update-fixed-webview2.json"
-      ],
-      "pubkey": "REPLACE_WITH_FEILIU_UPDATER_PUBLIC_KEY"
     }
   }
 }

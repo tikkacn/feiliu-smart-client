@@ -38,9 +38,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Read the source Rust toolchain
+        id: rust
+        shell: bash
+        run: |
+          channel="$(awk -F '"' '/^channel = "/ { print $2 }' rust-toolchain.toml)"
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: '1.99.1'
+          toolchain: ${{ steps.rust.outputs.channel }}
           targets: ${{ env.BUILD_TARGET }}
 
       - uses: Swatinem/rust-cache@v2
@@ -59,7 +67,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '26.13.0'
+          node-version: '26.15.0'
           cache: pnpm
 
       - name: Prepare the test build

@@ -11,6 +11,7 @@ use parking_lot::RwLock;
 
 use crate::{
     config::{Config, IVerge},
+    core::CoreManager,
     feat,
 };
 
@@ -136,7 +137,7 @@ pub async fn persist_remote_classifications_and_apply(
 async fn apply_persisted_classifications(
     result: SmartClassificationSyncResult,
 ) -> Result<SmartClassificationSyncResult> {
-    let outcome = feat::enhance_profiles().await?;
+    let outcome = CoreManager::global().update_config_forced().await?;
     if !outcome.is_valid() {
         bail!("应用节点分类后的运行配置失败: {outcome}");
     }
