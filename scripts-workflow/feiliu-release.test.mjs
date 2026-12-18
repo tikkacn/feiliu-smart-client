@@ -32,12 +32,18 @@ function state({ pinned = false, release, attempts = [], dispatchError } = {}) {
       repos: {
         listReleases: releases,
         async getCommit() {
-          if (!pinned)
-            throw Object.assign(new Error('missing tag'), { status: 404 })
-          return { data: { sha: commit } }
+          throw Object.assign(new Error('No commit found for SHA'), {
+            status: 422,
+          })
         },
       },
       git: {
+        async getRef({ ref }) {
+          assert.equal(ref, 'tags/' + tag)
+          if (!pinned)
+            throw Object.assign(new Error('missing tag'), { status: 404 })
+          return { data: { object: { type: 'commit', sha: commit } } }
+        },
         async createRef({ sha }) {
           assert.equal(sha, commit)
           pinned = true
@@ -77,6 +83,15 @@ test('a failed dispatch is retried without creating or moving the existing tag',
   await assert.rejects(sync(github), /dispatch timed out/)
   await sync(github)
   assert.deepEqual(calls, ['create-tag', 'dispatch', 'dispatch'])
+})
+
+test('a tag lookup validation error cannot trigger tag creation', async () => {
+  const { github, calls } = state()
+  github.rest.git.getRef = async () => {
+    throw Object.assign(new Error('invalid ref'), { status: 422 })
+  }
+  await assert.rejects(sync(github), /invalid ref/)
+  assert.deepEqual(calls, [])
 })
 
 test('a draft is retried after cancellation and existing active releases are left running', async () => {
@@ -283,6 +298,11 @@ test('only a draft can receive verified files and its pinned tag governs the com
     },
     rest: {
       issues: { listForRepo: () => [] },
+      git: {
+        async getRef() {
+          return { data: { object: { type: 'tag', sha: '2'.repeat(40) } } }
+        },
+      },
       repos: {
         listReleases: () => [draft],
         async getLatestRelease() {

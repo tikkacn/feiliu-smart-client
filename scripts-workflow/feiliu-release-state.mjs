@@ -24,16 +24,20 @@ export async function findRelease(github, repo, tag) {
 }
 
 export async function getTaggedCommit(github, repo, tag) {
+  const ref = `tags/${checkTag(tag)}`
+  let target
   try {
-    const { data } = await github.rest.repos.getCommit({
-      ...repo,
-      ref: `tags/${tag}`,
-    })
-    return data.sha
+    const { data } = await github.rest.git.getRef({ ...repo, ref })
+    target = data.object
   } catch (error) {
     if (error.status !== 404) throw error
     return null
   }
+  if (target.type === 'commit') return target.sha
+  if (target.type !== 'tag')
+    throw new Error(`Invalid release target for ${tag}`)
+  const { data } = await github.rest.repos.getCommit({ ...repo, ref })
+  return data.sha
 }
 
 export async function dispatchRelease(
