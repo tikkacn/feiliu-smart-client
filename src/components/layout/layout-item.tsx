@@ -31,6 +31,7 @@ export const LayoutItem = (props: Props) => {
 
   const effectiveMenuIcon =
     navCollapsed && menu_icon === 'disable' ? 'monochrome' : menu_icon
+  const expandedColorful = !navCollapsed && effectiveMenuIcon === 'colorful'
   const draggable = Boolean(sortable)
 
   return (
@@ -57,6 +58,12 @@ export const LayoutItem = (props: Props) => {
               color: 'text.primary',
               fontWeight: '700',
             },
+          },
+          expandedColorful && {
+            display: 'grid',
+            gridTemplateColumns: '1fr minmax(0, max-content) 1fr',
+            paddingRight: '1px',
+            '& .MuiListItemIcon-root': { minWidth: 'auto', mr: 0.5 },
           },
           ({ palette: { mode, primary } }) => {
             const bgcolor =
@@ -137,6 +144,7 @@ export const LayoutItem = (props: Props) => {
             flex: 1,
             textAlign: 'center',
             margin: 0,
+            overflowWrap: expandedColorful ? 'anywhere' : undefined,
           }}
           primary={children}
         />
