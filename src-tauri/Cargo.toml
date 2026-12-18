@@ -164,6 +164,7 @@ tauri-plugin-autostart = "2.7.0"
 tauri-plugin-global-shortcut = "2.4.1"
 
 [dev-dependencies]
+regex = "1.13.1"
 tokio = { workspace = true, features = ["test-util"] }
 warp = { version = "0.4.4", features = ["test"] }
 

@@ -15,6 +15,10 @@ const requiredContent = [
   ['src/pages/_navigation-meta.ts', "externalUrl: 'https://guide.uutec.net'"],
   ['src/services/update.ts', 'https://soft.uutec.net/feiliu-smart/latest.json'],
   ['src-tauri/src/config/verge.rs', 'auto_check_update: Some(false)'],
+  [
+    'src-tauri/src/feat/subscription.rs',
+    'refresh_smart_classifications_after_update().await',
+  ],
   ['src-tauri/src/ipc.rs', 'cmd::sync_smart_classifications'],
   ['src-tauri/src/config/config.rs', 'apply_smart_routes'],
   ['src/hooks/use-update.ts', 'revalidateOnMount: false'],
@@ -35,6 +39,7 @@ const forbiddenContent = [
   ['src/pages/_navigation-meta.ts', 'guide.tikka.cn'],
   ['src/services/update.ts', 'github.com/clash-verge-rev'],
   ['package.json', '@tauri-apps/plugin-updater'],
+  ['src-tauri/tauri.conf.json', '\"updater\"'],
   ['src-tauri/src/lib.rs', 'tauri_plugin_updater'],
   ['src-tauri/src/utils/resolve/mod.rs', 'init_silent_updater'],
   ['src-tauri/capabilities/desktop.json', 'updater:'],

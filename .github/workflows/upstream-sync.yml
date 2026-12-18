@@ -1,6 +1,9 @@
 name: Sync Upstream Stable
 
 on:
+  push:
+    branches: [dev]
+    paths: [package.json, src-tauri/tauri.conf.json]
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
