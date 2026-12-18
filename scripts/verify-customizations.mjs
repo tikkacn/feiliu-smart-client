@@ -39,7 +39,6 @@ const forbiddenContent = [
   ['src/pages/_navigation-meta.ts', 'guide.tikka.cn'],
   ['src/services/update.ts', 'github.com/clash-verge-rev'],
   ['package.json', '@tauri-apps/plugin-updater'],
-  ['src-tauri/tauri.conf.json', '\"updater\"'],
   ['src-tauri/src/lib.rs', 'tauri_plugin_updater'],
   ['src-tauri/src/utils/resolve/mod.rs', 'init_silent_updater'],
   ['src-tauri/capabilities/desktop.json', 'updater:'],
@@ -49,6 +48,28 @@ const forbiddenContent = [
 ]
 
 const failures = []
+const version = JSON.parse(await readFile('package.json', 'utf8')).version
+const cargo = await readFile('src-tauri/Cargo.toml', 'utf8')
+if (cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1] !== version) {
+  failures.push('src-tauri/Cargo.toml version differs from package.json')
+}
+for (const file of [
+  'tauri.conf.json',
+  'tauri.windows.conf.json',
+  'tauri.macos.conf.json',
+  'tauri.linux.conf.json',
+  'webview2.x64.json',
+  'webview2.arm64.json',
+  'webview2.x86.json',
+]) {
+  const config = JSON.parse(await readFile('src-tauri/' + file, 'utf8'))
+  if (file === 'tauri.conf.json' && config.version !== version)
+    failures.push(file + ' version differs from package.json')
+  if (config.identifier !== 'io.github.tikkacn.feiliu-smart-client')
+    failures.push(file + ' changed the Feiliu app identifier')
+  if (config.plugins?.updater || config.bundle?.createUpdaterArtifacts)
+    failures.push(file + ' enabled the upstream updater')
+}
 
 for (const file of requiredFiles) {
   try {

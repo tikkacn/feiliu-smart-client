@@ -67,6 +67,8 @@ jobs:
           # Keep the fork's workflows even when upstream adds or edits its own.
           git rm -r -f --ignore-unmatch -- .github/workflows
           git restore --source=HEAD --staged --worktree -- .github/workflows
+          git show HEAD:scripts-workflow/feiliu-sync.mjs > "$RUNNER_TEMP/feiliu-sync.mjs"
+          node "$RUNNER_TEMP/feiliu-sync.mjs"
           conflicts="$(git diff --name-only --diff-filter=U)"
           if [ -n "$conflicts" ]; then
             {
@@ -79,7 +81,6 @@ jobs:
             exit 1
           fi
 
-          git commit --no-edit
           echo 'result=merged' >> "$GITHUB_OUTPUT"
 
       - name: Verify that the client version matches upstream
@@ -128,19 +129,45 @@ jobs:
           node-version: '26.15.0'
           cache: pnpm
 
+      - name: Finalize the candidate merge
+        if: steps.merge.outputs.result == 'merged'
+        env:
+          LOCKS: ${{ steps.merge.outputs.locks }}
+          FORMATS: ${{ steps.merge.outputs.format_files }}
+        run: |
+          if [[ "$LOCKS" == *Cargo.lock* ]]; then
+            cargo tree --workspace --depth 0
+          fi
+          if [[ "$LOCKS" == *pnpm-lock.yaml* ]]; then
+            pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts
+          fi
+          read -ra locks <<< "$LOCKS"
+          node "$RUNNER_TEMP/feiliu-sync.mjs" verify-locks "${locks[@]}"
+          pnpm install --frozen-lockfile
+          if [[ -n "$FORMATS" ]]; then
+            read -ra files <<< "$FORMATS"
+            pnpm exec biome format --write "${files[@]}"
+            git add -- "${files[@]}"
+          fi
+          pnpm run prebuild x86_64-unknown-linux-gnu
+          mkdir -p dist
+          touch dist/index.html
+          pnpm gen:contract
+          git add -- src/services/bindings.ts
+          git commit --no-edit
+
       - name: Verify merged code and customizations
         if: steps.merge.outputs.result == 'merged'
         run: |
-          pnpm install --frozen-lockfile
           pnpm custom:verify
           pnpm format:check
           pnpm lint
           pnpm typecheck
           pnpm test
           pnpm workflow:check
+          node --test scripts-workflow/feiliu-release.test.mjs
           cargo fmt --manifest-path ./src-tauri/Cargo.toml --all -- --check
-          pnpm run prebuild x86_64-unknown-linux-gnu
-          cargo check --workspace --locked
+          cargo check --workspace --locked --all-targets
 
       - name: Push verified merge
         if: steps.merge.outputs.result == 'merged'

@@ -7,6 +7,7 @@ import { selectArmInstaller } from './feiliu-arm-runner.mjs'
 import { fileDigest } from './feiliu-installers.mjs'
 import { publishInstallers } from './feiliu-publish.mjs'
 import { reconcileRelease } from './feiliu-release-state.mjs'
+import { applyForkSettings, checkLockDiff } from './feiliu-sync.mjs'
 
 const tag = 'v2.5.11'
 const commit = '1'.repeat(40)
@@ -328,4 +329,50 @@ test('only a draft can receive verified files and its pinned tag governs the com
   await publishInstallers(request)
   assert.equal(history.length, 7)
   assert.deepEqual(history.slice(-2), ['feiliu-release.json', 'publish'])
+})
+
+test('upstream settings changes cannot restore the upstream updater or replace extra fork edits', () => {
+  const path = 'src-tauri/tauri.conf.json'
+  const base = {
+    version: '2.5.10',
+    identifier: 'original',
+    bundle: { createUpdaterArtifacts: true },
+    plugins: { updater: { endpoints: ['old'] }, other: {} },
+  }
+  const fork = {
+    version: '2.5.10',
+    identifier: 'io.github.tikkacn.feiliu-smart-client',
+    bundle: { createUpdaterArtifacts: false },
+    plugins: { other: {} },
+  }
+  const incoming = {
+    ...base,
+    version: '2.6.0',
+    plugins: { updater: { endpoints: ['new'] }, other: { newFeature: true } },
+  }
+  assert.deepEqual(applyForkSettings(path, base, fork, incoming), {
+    ...fork,
+    version: '2.6.0',
+    plugins: { other: { newFeature: true } },
+  })
+  assert.equal(
+    applyForkSettings(path, base, { ...fork, local: true }, incoming),
+    undefined,
+  )
+  assert.equal(
+    applyForkSettings('src-tauri/src/feat/profile.rs', base, fork, incoming),
+    undefined,
+  )
+})
+
+test('regenerating a conflicted lock rejects new package resolutions', () => {
+  checkLockDiff('Cargo.lock', '- "tauri-plugin-updater",\n+ "regex",')
+  assert.throws(
+    () => checkLockDiff('Cargo.lock', '+version = "1.2.3"'),
+    /Unexpected dependency/,
+  )
+  assert.throws(
+    () => checkLockDiff('pnpm-lock.yaml', '+        version: 9.0.0'),
+    /Unexpected dependency/,
+  )
 })
