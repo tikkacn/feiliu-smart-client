@@ -277,7 +277,9 @@ export type CustomRuleBehavior = 'classical' | 'domain' | 'ipcidr'
 
 export type CustomRuleFormat = 'yaml' | 'text' | 'mrs'
 
-export type CustomRuleSet = {
+export type CustomRuleSet = CustomRuleSet_Serialize | CustomRuleSet_Deserialize
+
+export type CustomRuleSet_Deserialize = {
   id: string
   name: string
   source: CustomRuleSource
@@ -285,6 +287,16 @@ export type CustomRuleSet = {
   format?: CustomRuleFormat
   enabled?: boolean
   target?: string | null
+}
+
+export type CustomRuleSet_Serialize = {
+  id: string
+  name: string
+  source: CustomRuleSource
+  behavior: CustomRuleBehavior
+  format: CustomRuleFormat
+  enabled: boolean
+  target: string | null
 }
 
 /**
@@ -459,7 +471,7 @@ export type IVerge_Deserialize = {
   auto_light_weight_minutes?: number | null
   enable_hover_jump_navigator?: boolean | null
   /**  Feiliu smart-routing settings and the downloaded line classifications. */
-  smart_route?: SmartRouteConfig | null
+  smart_route?: SmartRouteConfig_Deserialize | null
   /**  代理页面自动滚动延迟（毫秒） */
   hover_jump_navigator_delay?: number | null
   enable_external_controller?: boolean | null
@@ -552,7 +564,7 @@ export type IVerge_Serialize = {
   auto_light_weight_minutes: number | null
   enable_hover_jump_navigator: boolean | null
   /**  Feiliu smart-routing settings and the downloaded line classifications. */
-  smart_route: SmartRouteConfig | null
+  smart_route: SmartRouteConfig_Serialize | null
   /**  代理页面自动滚动延迟（毫秒） */
   hover_jump_navigator_delay: number | null
   enable_external_controller: boolean | null
@@ -1123,7 +1135,15 @@ export type SmartClassificationSyncResult = {
  *  Smart-routing settings. Published node classifications are downloaded from
  *  the Feiliu management site after subscription nodes are available.
  */
-export type SmartRouteConfig = {
+export type SmartRouteConfig =
+  | SmartRouteConfig_Serialize
+  | SmartRouteConfig_Deserialize
+
+/**
+ *  Smart-routing settings. Published node classifications are downloaded from
+ *  the Feiliu management site after subscription nodes are available.
+ */
+export type SmartRouteConfig_Deserialize = {
   nodeCategories?: { [key in string]: LineCategory }
   /**  Categories published by the Feiliu line-classification service. */
   remoteNodeCategories?: { [key in string]: LineCategory }
@@ -1141,7 +1161,32 @@ export type SmartRouteConfig = {
    */
   operatorConfirmed?: boolean
   useBuiltinRules?: boolean
-  customRules?: CustomRuleSet[]
+  customRules?: CustomRuleSet_Deserialize[]
+}
+
+/**
+ *  Smart-routing settings. Published node classifications are downloaded from
+ *  the Feiliu management site after subscription nodes are available.
+ */
+export type SmartRouteConfig_Serialize = {
+  nodeCategories: { [key in string]: LineCategory }
+  /**  Categories published by the Feiliu line-classification service. */
+  remoteNodeCategories: { [key in string]: LineCategory }
+  remoteManifestVersion: number | null
+  remoteManifestUpdatedAt: string | null
+  /**
+   *  The operator selected by the user. The live detector can temporarily
+   *  be unknown (for example when the public IP lookup is unavailable), so
+   *  the persisted choice remains the stable default for MATCH routing.
+   */
+  preferredOperator: NetworkOperator
+  /**
+   *  Distinguishes an explicit `Other` choice from a fresh installation
+   *  whose default operator is also `Unknown`.
+   */
+  operatorConfirmed: boolean
+  useBuiltinRules: boolean
+  customRules: CustomRuleSet_Serialize[]
 }
 
 export type SystemInfo = {

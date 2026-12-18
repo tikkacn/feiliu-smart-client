@@ -763,8 +763,11 @@ interface IProxyConfig
 
 type IVergeConfig = Omit<
   Partial<import('@/services/bindings').IVerge_Serialize>,
-  'theme_setting'
+  'theme_setting' | 'smart_route'
 > & {
+  smart_route?:
+    | import('@/services/bindings').SmartRouteConfig_Deserialize
+    | null
   theme_setting?:
     | (import('@/services/bindings').IVergeTheme & {
         background_image?: string
